@@ -1,0 +1,15 @@
+{
+  "BudgetName": "LearningBudgets",
+  "BudgetType": "COST",
+  "TimeUnit": "MONTHLY",
+  "BudgetLimit": { "Amount": "20", "Unit": "USD" },
+  "Metrics": ["UnblendedCost"],
+  "FilterExpression": {
+    "Not": {
+      "Dimensions": {
+        "Key": "RECORD_TYPE",
+        "Values": ["Credit"]
+      }
+    }
+  }
+}

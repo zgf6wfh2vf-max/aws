@@ -1,0 +1,10 @@
+# OpenTofu working files
+.terraform/
+*.tfplan
+
+# State: can hold secrets in plain text
+*.tfstate
+*.tfstate.*
+
+# Variable files often hold secrets
+*.tfvars
