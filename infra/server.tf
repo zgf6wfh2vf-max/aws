@@ -19,6 +19,14 @@ resource "aws_instance" "server" {
     http_tokens = "required"
   }
 
+  root_block_device {
+    encrypted = true
+  }
+
+  credit_specification {
+    cpu_credits = "standard"
+  }
+
   tags = {
     Name = "learning-server"
   }
