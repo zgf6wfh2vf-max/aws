@@ -1,0 +1,9 @@
+- name: Configure the learning server
+  hosts: servers
+  become: true
+
+  tasks:
+    - name: Install git
+      ansible.builtin.dnf:
+        name: git
+        state: present

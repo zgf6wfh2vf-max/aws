@@ -1,0 +1,13 @@
+plugin: amazon.aws.aws_ec2
+profile: tools
+regions:
+  - eu-north-1
+filters:
+  tag:Name: learning-server
+  instance-state-name: running
+hostnames:
+  - tag:Name
+groups:
+  servers: true
+compose:
+  ansible_aws_ssm_instance_id: instance_id
