@@ -34,31 +34,36 @@ I started this project to close a gap in cloud experience. My background is on-p
 
 ## Architecture
 
-```text
-                Internet
-                    |
-             Internet gateway
-                    |
-  VPC 10.20.0.0/16  |  route table: 0.0.0.0/0 -> internet gateway
-  +-----------------+-------------------------------------+
-  |                                                       |
-  |  public-a 10.20.1.0/24       public-b 10.20.2.0/24    |
-  |  eu-north-1a                 eu-north-1b              |
-  |  +-------------------+                                |
-  |  | learning-server   |                                |
-  |  | t3.micro, AL2023  |                                |
-  |  | no inbound rules  |                                |
-  |  +-------------------+                                |
-  |                                                       |
-  |  EKS cluster learning-eks: network interfaces in      |
-  |  both subnets. Control plane is run by AWS.           |
-  +-------------------------------------------------------+
+```mermaid
+flowchart TB
+    laptop["My laptop<br/>OpenTofu, Ansible, kubectl"]
+    ssm["Session Manager<br/>AWS service"]
+    s3["S3 transfer bucket<br/>files expire after 1 day"]
+    eks["EKS control plane<br/>run by AWS"]
 
-  Laptop --(HTTPS to AWS APIs)--> Session Manager <--(agent, outbound 443)-- server
-  Laptop --(Ansible over SSM, files via S3 transfer bucket)--> server
+    subgraph vpc["VPC 10.20.0.0/16"]
+        igw["Internet gateway"]
+        rt["Route table<br/>0.0.0.0/0 to internet gateway"]
+        subgraph a["public-a 10.20.1.0/24, eu-north-1a"]
+            server["learning-server<br/>t3.micro, Amazon Linux 2023<br/>no inbound rules"]
+            enia["EKS network interface"]
+        end
+        subgraph b["public-b 10.20.2.0/24, eu-north-1b"]
+            enib["EKS network interface"]
+        end
+    end
+
+    rt --> igw
+    laptop -->|"HTTPS to AWS APIs"| ssm
+    laptop -->|"upload, presigned URLs"| s3
+    laptop -->|"kubectl over HTTPS"| eks
+    server -->|"SSM agent, outbound 443"| ssm
+    server -->|"download by presigned URL"| s3
+    eks --- enia
+    eks --- enib
 ```
 
-The diagram shows that nothing connects in to the server. The SSM agent on the server makes an outbound HTTPS connection to AWS, and my sessions and Ansible runs travel over that connection.
+Every arrow that touches the server points outwards: nothing connects in to it. The SSM agent on the server makes an outbound HTTPS connection to AWS, and my sessions and Ansible runs travel over that connection.
 
 | Part | What it is | On-premises comparison |
 |---|---|---|
