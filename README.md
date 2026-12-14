@@ -30,6 +30,9 @@ I started this project to close a gap in cloud experience. My background is on-p
 | SSM | AWS Systems Manager. Session Manager is the part that gives shell access. |
 | EKS | Elastic Kubernetes Service. AWS runs the Kubernetes control plane; I supply the nodes. |
 | CNI | Container Network Interface. The plugin that gives each pod an IP address. |
+| Auto Scaling group | An AWS service that keeps a set number of EC2 instances running and replaces any that fail. |
+| Node group | A set of EC2 worker nodes that EKS builds, joins to the cluster and replaces. It runs as an Auto Scaling group. |
+| DaemonSet | A Kubernetes workload that runs one pod on every node. |
 | State | OpenTofu's record of what it created, kept in S3. |
 
 ## Architecture
@@ -47,9 +50,11 @@ flowchart TB
         subgraph a["public-a 10.20.1.0/24, eu-north-1a"]
             server["learning-server<br/>t3.micro, Amazon Linux 2023<br/>no inbound rules"]
             enia["EKS network interface"]
+            nodea["EKS node<br/>t3.small"]
         end
         subgraph b["public-b 10.20.2.0/24, eu-north-1b"]
             enib["EKS network interface"]
+            nodeb["EKS node<br/>t3.small"]
         end
     end
 
@@ -61,9 +66,13 @@ flowchart TB
     server -->|"download by presigned URL"| s3
     eks --- enia
     eks --- enib
+    enia --- nodea
+    enib --- nodeb
 ```
 
 Every arrow that touches the server points outwards: nothing connects in to it. The SSM agent on the server makes an outbound HTTPS connection to AWS, and my sessions and Ansible runs travel over that connection.
+
+The EKS nodes are different. The control plane reaches them through the EKS network interfaces in each subnet, for example when I run `kubectl logs`. The node group has one node in each zone.
 
 | Part | What it is | On-premises comparison |
 |---|---|---|
@@ -73,6 +82,8 @@ Every arrow that touches the server points outwards: nothing connects in to it. 
 | IAM role and instance profile | The server's identity, with temporary credentials | A service account, without a stored password |
 | Session Manager | Shell access with no SSH port open | A jump host, without the jump host |
 | EKS cluster | Kubernetes control plane run by AWS | The control-plane servers of a self-built cluster |
+| EKS managed node group | Two worker nodes that EKS builds from its own image and joins to the cluster | Worker VMs built from a template, then joined with `kubeadm join` |
+| VPC CNI | Gives each pod a real address from the subnet | An overlay network, where pod addresses exist only inside the cluster |
 
 ## Repository layout
 
@@ -86,6 +97,7 @@ Every arrow that touches the server points outwards: nothing connects in to it. 
 | `infra/ansible.tf` | Private S3 bucket that Ansible uses to move files, with a one-day expiry rule |
 | `infra/eks-iam.tf` | EKS cluster role and node role, with their policy attachments |
 | `infra/eks.tf` | The EKS cluster, Kubernetes 1.37, API authentication mode |
+| `infra/eks-nodes.tf` | Managed node group: 2 × `t3.small` On-Demand nodes across both subnets, Amazon Linux 2023 |
 | `infra/.terraform.lock.hcl` | Locks the exact provider build so every run uses the same one |
 | `ansible/ansible.cfg` | Makes the dynamic inventory the default, so `-i` is not needed |
 | `ansible/inventory.aws_ec2.yml` | Dynamic inventory: finds the running server by its Name tag |
@@ -152,8 +164,11 @@ Use the cluster. Keep its kubeconfig separate from any local cluster:
 
 ```bash
 aws eks update-kubeconfig --region eu-north-1 --name learning-eks --kubeconfig ~/.kube/learning-eks
-kubectl --kubeconfig ~/.kube/learning-eks get nodes
+kubectl --kubeconfig ~/.kube/learning-eks get nodes -L topology.kubernetes.io/zone
+kubectl --kubeconfig ~/.kube/learning-eks get pods -A -o wide
 ```
+
+Expect 2 nodes in `Ready`, one in each zone, and 6 pods in `Running`: `aws-node` and `kube-proxy` on each node, and 2 CoreDNS pods.
 
 Destroy, then check that nothing billable is left:
 
@@ -165,16 +180,21 @@ rm destroy.tfplan ~/.kube/learning-eks
 aws eks list-clusters --region eu-north-1 --query clusters --output text
 aws ec2 describe-instances --filters Name=instance-state-name,Values=pending,running,stopping,stopped \
   --query 'Reservations[].Instances[].InstanceId' --output text
+aws autoscaling describe-auto-scaling-groups --region eu-north-1 \
+  --query 'AutoScalingGroups[].AutoScalingGroupName' --output text
 ```
 
-Both checks print nothing when the environment is gone.
+All three checks print nothing when the environment is gone. The instance and Auto Scaling group checks matter because OpenTofu never created those: EKS did, so they are not in the state file.
 
 ### Measured timings
 
 | Step | Time |
 |---|---|
-| EKS cluster create | 7m 14s |
-| EKS cluster delete | 1m 44s |
+| EKS cluster create | 7m 14s and 8m 3s (two runs) |
+| EKS node group create | 2m 28s, after the cluster is active |
+| Full apply with nodes | 10m 52s |
+| EKS cluster delete | 1m 44s and 1m 31s (two runs) |
+| Full destroy with nodes | 9m 58s. The cluster delete took 1m 31s of this, so most of the rest is the node group delete (inferred). |
 | Server create | about 13s |
 | S3 lifecycle rule create | about 1 minute |
 
@@ -186,8 +206,11 @@ Both checks print nothing when the environment is gone.
 - The server is `t3.micro` with CPU credits set to `standard`, so it cannot run up extra CPU charges.
 - I destroy everything at the end of each session and check that nothing is left.
 - EKS costs $0.10 per cluster per hour on standard support (AWS published price). Old Kubernetes versions on extended support cost $0.60 per hour, so I use a version on standard support.
+- The node group is fixed at 2 nodes (minimum, desired and maximum all 2), so it cannot scale up and add cost. Each node also has a 20 GiB disk.
 
 Measured cost: one session with the server and transfer bucket reduced the credit balance by about half a cent. The figure comes from the credit balance before and after, which AWS reports rounded to two decimal places.
+
+Between 27 November and 14 December 2026 the balance fell from $139.995384 to $139.979413, about 1.6 cents. That period included about 9 minutes of an EKS cluster with no nodes, which at $0.10 an hour is $0.015. The link between the two is inferred: the balance is one figure, not a breakdown by service.
 
 ## Security choices
 
@@ -224,6 +247,10 @@ Measured cost: one session with the server and transfer bucket reduced the credi
 
 **`depends_on` on the EKS cluster.** Nothing in the cluster refers to the policy attachment, so OpenTofu would not know the order. Without it, the permissions could be removed before EKS has cleaned up what it created in the VPC.
 
+**Managed node group, fixed at 2 nodes.** EKS builds, joins and replaces the nodes, so I do not maintain a node image or a join process. Minimum, desired and maximum are all 2, which gives one node per zone and a predictable cost. `ami_type` and `capacity_type` are set even where they match the default, so the code records the choice. On-Demand, not Spot, because AWS can take Spot capacity back at short notice.
+
+**`depends_on` on the node group.** For the same reason as the cluster. The provider documentation says the role permissions must exist before the node group is created and still exist when it is deleted, or EKS cannot properly delete the instances and network interfaces.
+
 **Node size `t3.small`.** Maximum pods per node = interfaces × (IPs per interface − 1) + 2. From `aws ec2 describe-instance-types`: `t3.small` has 3 interfaces with 4 IPs each, giving 11 pods. `t3.micro` has 2 with 2, giving 4, which the system pods would mostly fill.
 
 ## Known limitations
@@ -232,6 +259,9 @@ Measured cost: one session with the server and transfer bucket reduced the credi
 - `AmazonEKS_CNI_Policy` is on the node role, so every pod on a node can use it. AWS recommends a role for the CNI's own service account instead. I plan to move it.
 - An Ansible run with no matching hosts exits with code 0. A pipeline would report success with nothing configured, so Stage 4 needs a check that the `servers` group is not empty.
 - The `amazon.aws` inventory plugin prints a deprecation warning about the `tags` host variable. It comes from the plugin, not from my files.
+- The cluster's upgrade policy is `EXTENDED`, the default, as shown in the destroy plan. When 1.37 leaves standard support the cluster would move to extended support at $0.60 an hour. I plan to set `upgrade_policy { support_type = "STANDARD" }`.
+- Both CoreDNS pods can land on the same node. After a `rollout restart` both moved to the `eu-north-1b` node. The add-on spreads its pods by preference, not by requirement. Fixing this means managing CoreDNS as an `aws_eks_addon` with its own configuration.
+- The nodes are in public subnets and get public addresses. I have not yet reviewed the security group rules that EKS applies to them.
 
 ## Progress
 
@@ -239,7 +269,7 @@ Measured cost: one session with the server and transfer bucket reduced the credi
 |---|---|---|
 | 1 | Account, guardrails, budget alerts, state bucket | Done |
 | 2 | VPC, server, Session Manager, Ansible | Done |
-| 3 | EKS cluster, node group, Helm chart | Cluster done (no nodes yet) |
+| 3 | EKS cluster, node group, Helm chart | Cluster and nodes done. Helm chart not started. |
 | 4 | GitHub Actions with OIDC, no stored keys | Not started |
 | 5 | CloudWatch monitoring, timed destroy and rebuild | Not started |
 | 6 | Write-up | Not started |
