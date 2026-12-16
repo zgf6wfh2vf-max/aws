@@ -170,6 +170,26 @@ kubectl --kubeconfig ~/.kube/learning-eks get pods -A -o wide
 
 Expect 2 nodes in `Ready`, one in each zone, and 6 pods in `Running`: `aws-node` and `kube-proxy` on each node, and 2 CoreDNS pods.
 
+Deploy the Helm chart from my local Kubernetes lab. Its image, `nginxinc/nginx-unprivileged`, comes from Docker Hub, which the nodes reach through the internet gateway:
+
+```bash
+helm --kubeconfig ~/.kube/learning-eks install hello ~/k8s-lab/charts/hello \
+  --namespace hello --create-namespace --wait
+kubectl --kubeconfig ~/.kube/learning-eks -n hello get deploy,pods,svc,hpa,ingress,networkpolicy,pdb -o wide
+```
+
+`--wait` makes Helm report success only when the pods are ready, not just when the API has accepted the objects. The destroy removes the release with the cluster, so there is no separate uninstall.
+
+Test whether the NetworkPolicy is enforced. The policy allows only Traefik pods, so this test pod should be refused:
+
+```bash
+kubectl --kubeconfig ~/.kube/learning-eks -n hello run nettest --restart=Never \
+  --image=busybox:1.36 -- wget -qO- -T 5 http://hello-hello
+kubectl --kubeconfig ~/.kube/learning-eks -n hello logs nettest
+```
+
+HTML in the logs means the policy is not enforced. `download timed out` means it is.
+
 Destroy, then check that nothing billable is left:
 
 ```bash
@@ -190,11 +210,13 @@ All three checks print nothing when the environment is gone. The instance and Au
 
 | Step | Time |
 |---|---|
-| EKS cluster create | 7m 14s and 8m 3s (two runs) |
-| EKS node group create | 2m 28s, after the cluster is active |
-| Full apply with nodes | 10m 52s |
-| EKS cluster delete | 1m 44s and 1m 31s (two runs) |
-| Full destroy with nodes | 9m 58s. The cluster delete took 1m 31s of this, so most of the rest is the node group delete (inferred). |
+| EKS cluster create | 7m 14s, 8m 3s, 7m 23s (three runs) |
+| EKS node group create | 2m 28s and 1m 17s (two runs), after the cluster is active |
+| Full apply with nodes | 10m 52s and 9m 0s |
+| EKS node group delete | 8m 13s (measured once) |
+| EKS cluster delete | 1m 44s, 1m 31s, 2m 8s (three runs) |
+| Internet gateway delete | 6m 41s with nodes, against about 1s without. Inferred cause: the gateway cannot detach while the nodes still hold public addresses, so it waits for them to terminate. |
+| Full destroy with nodes | 9m 58s and 10m 45s |
 | Server create | about 13s |
 | S3 lifecycle rule create | about 1 minute |
 
@@ -260,6 +282,10 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 - `AmazonEKS_CNI_Policy` is on the node role, so every pod on a node can use it. AWS recommends a role for the CNI's own service account instead. I plan to move it.
 - An Ansible run with no matching hosts exits with code 0. A pipeline would report success with nothing configured, so Stage 4 needs a check that the `servers` group is not empty.
 - The `amazon.aws` inventory plugin prints a deprecation warning about the `tags` host variable. It comes from the plugin, not from my files.
+- **NetworkPolicy is accepted but not enforced.** The chart's policy allows only Traefik pods, but a test pod it does not allow fetched the page through the Service. The `aws-node` pods run 2 containers, one of which is the network policy agent, so the agent being present does not mean enforcement is on. AWS documents `"enableNetworkPolicy": "true"` in the VPC CNI add-on configuration as the setting that turns it on. I plan to manage the VPC CNI as an `aws_eks_addon` with that setting and repeat the test.
+- The chart's HorizontalPodAutoscaler shows `cpu: <unknown>/50%` and cannot scale. EKS does not install metrics-server by default (AWS documentation). I plan to add it as an add-on.
+- The chart's Ingress gets no address, because the cluster has no ingress controller. An AWS load balancer is charged by the hour. `kubectl port-forward` is the free alternative, not yet tested on this cluster.
+- The chart is installed by hand with `helm install`, not from code.
 - Both CoreDNS pods can land on the same node. After a `rollout restart` both moved to the `eu-north-1b` node. The add-on spreads its pods by preference, not by requirement. Fixing this means managing CoreDNS as an `aws_eks_addon` with its own configuration.
 - The nodes are in public subnets and get public addresses. I have not yet reviewed the security group rules that EKS applies to them.
 
@@ -269,7 +295,7 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 |---|---|---|
 | 1 | Account, guardrails, budget alerts, state bucket | Done |
 | 2 | VPC, server, Session Manager, Ansible | Done |
-| 3 | EKS cluster, node group, Helm chart | Cluster and nodes done. Helm chart not started. |
+| 3 | EKS cluster, node group, Helm chart | Cluster and nodes done. Helm chart deployed by hand. Add-ons (VPC CNI network policy, metrics-server) next. |
 | 4 | GitHub Actions with OIDC, no stored keys | Not started |
 | 5 | CloudWatch monitoring, timed destroy and rebuild | Not started |
 | 6 | Write-up | Not started |
