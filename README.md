@@ -96,7 +96,7 @@ The EKS nodes are different. The control plane reaches them through the EKS netw
 | `infra/server.tf` | Latest Amazon Linux 2023 image lookup, the server, and the `server_id` output |
 | `infra/ansible.tf` | Private S3 bucket that Ansible uses to move files, with a one-day expiry rule |
 | `infra/eks-iam.tf` | EKS cluster role and node role, with their policy attachments |
-| `infra/eks.tf` | The EKS cluster, Kubernetes 1.37, API authentication mode |
+| `infra/eks.tf` | The EKS cluster, Kubernetes 1.37, API authentication mode, standard support upgrade policy |
 | `infra/eks-nodes.tf` | Managed node group: 2 × `t3.small` On-Demand nodes across both subnets, Amazon Linux 2023 |
 | `infra/.terraform.lock.hcl` | Locks the exact provider build so every run uses the same one |
 | `ansible/ansible.cfg` | Makes the dynamic inventory the default, so `-i` is not needed |
@@ -207,6 +207,7 @@ All three checks print nothing when the environment is gone. The instance and Au
 - I destroy everything at the end of each session and check that nothing is left.
 - EKS costs $0.10 per cluster per hour on standard support (AWS published price). Old Kubernetes versions on extended support cost $0.60 per hour, so I use a version on standard support.
 - The node group is fixed at 2 nodes (minimum, desired and maximum all 2), so it cannot scale up and add cost. Each node also has a 20 GiB disk.
+- The cluster's upgrade policy is set to `STANDARD`. When a version leaves standard support, AWS upgrades the cluster instead of moving it to extended support at $0.60 an hour. Without this setting the default is `EXTENDED`.
 
 Measured cost: one session with the server and transfer bucket reduced the credit balance by about half a cent. The figure comes from the credit balance before and after, which AWS reports rounded to two decimal places.
 
@@ -259,7 +260,6 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 - `AmazonEKS_CNI_Policy` is on the node role, so every pod on a node can use it. AWS recommends a role for the CNI's own service account instead. I plan to move it.
 - An Ansible run with no matching hosts exits with code 0. A pipeline would report success with nothing configured, so Stage 4 needs a check that the `servers` group is not empty.
 - The `amazon.aws` inventory plugin prints a deprecation warning about the `tags` host variable. It comes from the plugin, not from my files.
-- The cluster's upgrade policy is `EXTENDED`, the default, as shown in the destroy plan. When 1.37 leaves standard support the cluster would move to extended support at $0.60 an hour. I plan to set `upgrade_policy { support_type = "STANDARD" }`.
 - Both CoreDNS pods can land on the same node. After a `rollout restart` both moved to the `eu-north-1b` node. The add-on spreads its pods by preference, not by requirement. Fixing this means managing CoreDNS as an `aws_eks_addon` with its own configuration.
 - The nodes are in public subnets and get public addresses. I have not yet reviewed the security group rules that EKS applies to them.
 
