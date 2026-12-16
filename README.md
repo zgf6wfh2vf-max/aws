@@ -14,6 +14,7 @@ I started this project to close a gap in cloud experience. My background is on-p
 - Cost controls
 - Security choices
 - Decisions
+- Fixed findings
 - Known limitations
 - Progress
 
@@ -33,6 +34,8 @@ I started this project to close a gap in cloud experience. My background is on-p
 | Auto Scaling group | An AWS service that keeps a set number of EC2 instances running and replaces any that fail. |
 | Node group | A set of EC2 worker nodes that EKS builds, joins to the cluster and replaces. It runs as an Auto Scaling group. |
 | DaemonSet | A Kubernetes workload that runs one pod on every node. |
+| EKS add-on | A cluster component, such as the VPC CNI, that EKS installs, versions and updates. |
+| HPA | HorizontalPodAutoscaler. Adds or removes pods based on measured CPU. |
 | State | OpenTofu's record of what it created, kept in S3. |
 
 ## Architecture
@@ -97,6 +100,7 @@ The EKS nodes are different. The control plane reaches them through the EKS netw
 | `infra/ansible.tf` | Private S3 bucket that Ansible uses to move files, with a one-day expiry rule |
 | `infra/eks-iam.tf` | EKS cluster role and node role, with their policy attachments |
 | `infra/eks.tf` | The EKS cluster, Kubernetes 1.37, API authentication mode, standard support upgrade policy |
+| `infra/eks-addons.tf` | EKS add-ons managed in code: VPC CNI with network policy enforcement on, and Metrics Server |
 | `infra/eks-nodes.tf` | Managed node group: 2 × `t3.small` On-Demand nodes across both subnets, Amazon Linux 2023 |
 | `infra/.terraform.lock.hcl` | Locks the exact provider build so every run uses the same one |
 | `ansible/ansible.cfg` | Makes the dynamic inventory the default, so `-i` is not needed |
@@ -188,7 +192,22 @@ kubectl --kubeconfig ~/.kube/learning-eks -n hello run nettest --restart=Never \
 kubectl --kubeconfig ~/.kube/learning-eks -n hello logs nettest
 ```
 
-HTML in the logs means the policy is not enforced. `download timed out` means it is.
+HTML in the logs means the policy is not enforced. `download timed out` means the request was blocked.
+
+A timeout alone could also come from a DNS or network fault. To prove the policy is the cause, run a control test from a pod the policy allows. It should get the page:
+
+```bash
+kubectl --kubeconfig ~/.kube/learning-eks -n kube-system run nettest-allowed --restart=Never \
+  --labels=app.kubernetes.io/name=traefik --image=busybox:1.36 -- wget -qO- -T 5 http://hello-hello.hello
+kubectl --kubeconfig ~/.kube/learning-eks -n kube-system logs nettest-allowed
+```
+
+Check that Metrics Server works and the HPA has figures:
+
+```bash
+kubectl --kubeconfig ~/.kube/learning-eks top nodes
+kubectl --kubeconfig ~/.kube/learning-eks -n hello get hpa
+```
 
 Destroy, then check that nothing billable is left:
 
@@ -210,13 +229,15 @@ All three checks print nothing when the environment is gone. The instance and Au
 
 | Step | Time |
 |---|---|
-| EKS cluster create | 7m 14s, 8m 3s, 7m 23s (three runs) |
-| EKS node group create | 2m 28s and 1m 17s (two runs), after the cluster is active |
-| Full apply with nodes | 10m 52s and 9m 0s |
-| EKS node group delete | 8m 13s (measured once) |
-| EKS cluster delete | 1m 44s, 1m 31s, 2m 8s (three runs) |
+| EKS cluster create | 7m 14s, 8m 3s, 7m 23s, 8m 13s (four runs) |
+| EKS node group create | 2m 28s, 1m 17s, 1m 48s (three runs), after the cluster is active |
+| VPC CNI add-on create | 8s, in parallel with the node group |
+| Metrics Server add-on create | 45s, after the node group |
+| Full apply with nodes | 10m 52s and 9m 0s. With add-ons: 11m 3s |
+| EKS node group delete | 8m 13s and 8m 12s (two runs) |
+| EKS cluster delete | 1m 44s, 1m 31s, 2m 8s, 2m 0s (four runs) |
 | Internet gateway delete | 6m 41s with nodes, against about 1s without. Inferred cause: the gateway cannot detach while the nodes still hold public addresses, so it waits for them to terminate. |
-| Full destroy with nodes | 9m 58s and 10m 45s |
+| Full destroy with nodes | 9m 58s and 10m 45s. With add-ons: 10m 30s |
 | Server create | about 13s |
 | S3 lifecycle rule create | about 1 minute |
 
@@ -274,7 +295,18 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 
 **`depends_on` on the node group.** For the same reason as the cluster. The provider documentation says the role permissions must exist before the node group is created and still exist when it is deleted, or EKS cannot properly delete the instances and network interfaces.
 
+**Take over only the add-on that needs a setting.** EKS installs the VPC CNI, kube-proxy and CoreDNS itself when `bootstrap_self_managed_addons` is `true`, the default. Setting it to `false` would put all three in code, but the provider documentation says changing it forces a new cluster. Instead, `aws_eks_addon` takes over the VPC CNI with `resolve_conflicts_on_create = "OVERWRITE"`, which lets EKS replace the settings it created. No `addon_version` is set. On the first run EKS chose `vpc-cni` `v1.23.3-eksbuild.2` and `metrics-server` `v0.9.1-eksbuild.2`.
+
+**Metrics Server waits for the nodes.** It is a Deployment, so its pods need nodes, and `depends_on` makes OpenTofu create it after the node group. The VPC CNI is a DaemonSet, which needs no pods when there are no nodes, so it is created in parallel with the node group. Metrics Server is a community add-on: AWS validates it for version compatibility but does not build it.
+
 **Node size `t3.small`.** Maximum pods per node = interfaces × (IPs per interface − 1) + 2. From `aws ec2 describe-instance-types`: `t3.small` has 3 interfaces with 4 IPs each, giving 11 pods. `t3.micro` has 2 with 2, giving 4, which the system pods would mostly fill.
+
+## Fixed findings
+
+| Finding | Evidence before | Fix | Evidence after |
+|---|---|---|---|
+| NetworkPolicy accepted but not enforced on a new cluster. The `aws-node` pods ran 2 containers, one of them the policy agent, so the agent being present did not mean enforcement was on. | A pod the policy does not allow fetched the page through the Service. | VPC CNI add-on with `"enableNetworkPolicy": "true"` | The same pod got `download timed out`. A control pod the policy allows got the page, so the network works and the policy is the cause. |
+| HPA showed `cpu: <unknown>/50%` and could not scale. EKS does not install Metrics Server by default (AWS documentation). | `kubectl get hpa` | Metrics Server add-on | `kubectl top nodes` works and the HPA shows `cpu: 2%/50%`. The percentage is of each pod's CPU request, not of the node. |
 
 ## Known limitations
 
@@ -282,8 +314,6 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 - `AmazonEKS_CNI_Policy` is on the node role, so every pod on a node can use it. AWS recommends a role for the CNI's own service account instead. I plan to move it.
 - An Ansible run with no matching hosts exits with code 0. A pipeline would report success with nothing configured, so Stage 4 needs a check that the `servers` group is not empty.
 - The `amazon.aws` inventory plugin prints a deprecation warning about the `tags` host variable. It comes from the plugin, not from my files.
-- **NetworkPolicy is accepted but not enforced.** The chart's policy allows only Traefik pods, but a test pod it does not allow fetched the page through the Service. The `aws-node` pods run 2 containers, one of which is the network policy agent, so the agent being present does not mean enforcement is on. AWS documents `"enableNetworkPolicy": "true"` in the VPC CNI add-on configuration as the setting that turns it on. I plan to manage the VPC CNI as an `aws_eks_addon` with that setting and repeat the test.
-- The chart's HorizontalPodAutoscaler shows `cpu: <unknown>/50%` and cannot scale. EKS does not install metrics-server by default (AWS documentation). I plan to add it as an add-on.
 - The chart's Ingress gets no address, because the cluster has no ingress controller. An AWS load balancer is charged by the hour. `kubectl port-forward` is the free alternative, not yet tested on this cluster.
 - The chart is installed by hand with `helm install`, not from code.
 - Both CoreDNS pods can land on the same node. After a `rollout restart` both moved to the `eu-north-1b` node. The add-on spreads its pods by preference, not by requirement. Fixing this means managing CoreDNS as an `aws_eks_addon` with its own configuration.
@@ -295,7 +325,7 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 |---|---|---|
 | 1 | Account, guardrails, budget alerts, state bucket | Done |
 | 2 | VPC, server, Session Manager, Ansible | Done |
-| 3 | EKS cluster, node group, Helm chart | Cluster and nodes done. Helm chart deployed by hand. Add-ons (VPC CNI network policy, metrics-server) next. |
+| 3 | EKS cluster, node group, Helm chart | Cluster, nodes and add-ons done. Network policy enforced and HPA working, both tested. Helm chart deployed by hand. |
 | 4 | GitHub Actions with OIDC, no stored keys | Not started |
 | 5 | CloudWatch monitoring, timed destroy and rebuild | Not started |
 | 6 | Write-up | Not started |
