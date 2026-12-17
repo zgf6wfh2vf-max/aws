@@ -37,6 +37,8 @@ I started this project to close a gap in cloud experience. My background is on-p
 | EKS add-on | A cluster component, such as the VPC CNI, that EKS installs, versions and updates. |
 | HPA | HorizontalPodAutoscaler. Adds or removes pods based on measured CPU. |
 | State | OpenTofu's record of what it created, kept in S3. |
+| OIDC | OpenID Connect. A standard for signed identity tokens. GitHub issues one to each workflow run, and AWS can trust it. |
+| STS | AWS Security Token Service. Swaps a trusted identity for temporary AWS credentials. |
 
 ## Architecture
 
@@ -104,12 +106,18 @@ The EKS nodes are different. The control plane reaches them through the EKS netw
 | `infra/eks-nodes.tf` | Managed node group: 2 × `t3.small` On-Demand nodes across both subnets, Amazon Linux 2023 |
 | `infra/.terraform.lock.hcl` | Locks the exact provider build so every run uses the same one |
 | `charts/hello/` | Helm chart for a small nginx web page: Deployment, Service, ConfigMap, HPA, PodDisruptionBudget, NetworkPolicy and Ingress. It started in my local k3d lab. |
+| `ci/versions.tf` | Same providers and state bucket as `infra`, with its own state key, `ci/terraform.tfstate` |
+| `ci/github-oidc.tf` | IAM OIDC provider for GitHub, and the `learning-github-actions` role that only `main` in this repository can assume |
+| `ci/.terraform.lock.hcl` | Provider lock for `ci` |
+| `.github/workflows/aws-signin.yml` | Test workflow: signs in to AWS with OIDC and prints the assumed role |
 | `ansible/ansible.cfg` | Makes the dynamic inventory the default, so `-i` is not needed |
 | `ansible/inventory.aws_ec2.yml` | Dynamic inventory: finds the running server by its Name tag |
 | `ansible/group_vars/servers.yml` | How to connect: SSM, region, transfer bucket, profile, Python path |
 | `ansible/site.yml` | The playbook. Installs git. |
 
 The state bucket was created separately at the start of the project. It is not managed by this configuration, so destroying `infra` never deletes it.
+
+`ci` is never destroyed. The workflow needs its role whenever I push, including when nothing else is built. Its resources are IAM only, which costs nothing. It has its own state key, so a destroy in `infra` cannot touch it.
 
 Files that must never be committed: `terraform.tfstate`, `*.tfplan` and `.terraform/`.
 
@@ -210,6 +218,30 @@ kubectl --kubeconfig ~/.kube/learning-eks top nodes
 kubectl --kubeconfig ~/.kube/learning-eks -n hello get hpa
 ```
 
+### GitHub Actions sign-in
+
+The workflow in `.github/workflows/aws-signin.yml` runs on every push to `main`, and from the **Run workflow** button. It needs the role ARN in a repository secret named `AWS_ROLE_ARN`. The ARN contains the account ID, which is why it is a secret and not written in the file. Get it with:
+
+```bash
+aws iam get-role --role-name learning-github-actions --query Role.Arn --output text
+```
+
+A successful run prints `assumed-role/learning-github-actions/GitHubActions`. The step prints only that part of the ARN, so the account ID stays out of the log.
+
+```mermaid
+sequenceDiagram
+    participant W as GitHub workflow
+    participant G as GitHub token service
+    participant S as AWS STS
+    W->>G: Request an ID token
+    G-->>W: Signed token naming the repository and branch
+    W->>S: AssumeRoleWithWebIdentity with the token and role ARN
+    S->>S: Check the signature, audience and sub against the role's trust policy
+    S-->>W: Temporary credentials, about 1 hour
+```
+
+No access key exists at any point. The credentials expire on their own.
+
 Destroy, then check that nothing billable is left:
 
 ```bash
@@ -272,6 +304,10 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 | ECR pull-only for nodes | Nodes can download images but cannot push or delete them. |
 | EKS API authentication mode | Access is granted with access entries through the EKS API, not the older `aws-auth` ConfigMap, which can lock everyone out if mistyped. |
 | Account ID kept out of the repository | It appears only in local files and command output. |
+| GitHub Actions signs in with OIDC | No access key is stored in GitHub. The trust policy requires the audience `sts.amazonaws.com` and an exact `sub` for `main` in this repository. Without the `sub` check, any GitHub repository could assume the role. |
+| `sub` uses numeric IDs | GitHub documents that repositories created after 15 July 2026 use `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/main`. IDs never change, so a renamed or reused account name cannot match. |
+| CI role has no permissions yet | The test only calls `sts get-caller-identity`, which needs none. Permissions get added when the workflow needs them. |
+| Workflow action locked to a commit | `aws-actions/configure-aws-credentials` is referenced by commit hash, the one in GitHub's guide. A tag can be moved to new code. A commit hash cannot. |
 | Downloads verified | The AWS CLI and Session Manager plugin were checked with GPG against the fingerprint AWS publishes. |
 
 ## Decisions
@@ -302,6 +338,10 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 
 **Node size `t3.small`.** Maximum pods per node = interfaces × (IPs per interface − 1) + 2. From `aws ec2 describe-instance-types`: `t3.small` has 3 interfaces with 4 IPs each, giving 11 pods. `t3.micro` has 2 with 2, giving 4, which the system pods would mostly fill.
 
+**Separate `ci` state.** The OIDC role must outlive each session's destroy. Putting it in `ci` with its own state key keeps it out of `infra`'s destroy. Copying `versions.tf` from `infra` without changing the key would have pointed both at the same state. With `infra` destroyed, that plan would have looked harmless, and the next `infra` apply would have deleted the OIDC resources.
+
+**No thumbprint.** `thumbprint_list` is left out. The provider documentation says AWS checks GitHub's certificate against its own library of trusted certificate authorities, and ignores any thumbprint for GitHub.
+
 ## Fixed findings
 
 | Finding | Evidence before | Fix | Evidence after |
@@ -317,6 +357,8 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 - The `amazon.aws` inventory plugin prints a deprecation warning about the `tags` host variable. It comes from the plugin, not from my files.
 - The chart's Ingress gets no address, because the cluster has no ingress controller. An AWS load balancer is charged by the hour. `kubectl port-forward` is the free alternative, not yet tested on this cluster.
 - The chart is installed by hand with `helm install`, not from code.
+- The locked `configure-aws-credentials` commit targets Node.js 20. GitHub warns that it now forces it onto Node.js 24. It works, but it needs updating to a newer release's commit.
+- The OIDC role has only been tested from `main`. I have not yet run the control test: a push from another branch, which the trust policy should refuse.
 - Both CoreDNS pods can land on the same node. After a `rollout restart` both moved to the `eu-north-1b` node. The add-on spreads its pods by preference, not by requirement. Fixing this means managing CoreDNS as an `aws_eks_addon` with its own configuration.
 - The nodes are in public subnets and get public addresses. I have not yet reviewed the security group rules that EKS applies to them.
 
@@ -327,7 +369,7 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 | 1 | Account, guardrails, budget alerts, state bucket | Done |
 | 2 | VPC, server, Session Manager, Ansible | Done |
 | 3 | EKS cluster, node group, Helm chart | Cluster, nodes and add-ons done. Network policy enforced and HPA working, both tested. Helm chart deployed by hand. |
-| 4 | GitHub Actions with OIDC, no stored keys | Not started |
+| 4 | GitHub Actions with OIDC, no stored keys | Sign-in works from `main`. Next: control test from another branch, then plan in CI. |
 | 5 | CloudWatch monitoring, timed destroy and rebuild | Not started |
 | 6 | Write-up | Not started |
 
