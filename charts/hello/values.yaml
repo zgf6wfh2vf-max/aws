@@ -1,0 +1,42 @@
+# Used only when autoscaling is off. With autoscaling on, the
+# HorizontalPodAutoscaler sets the number of pods.
+replicaCount: 2
+
+image:
+  repository: nginxinc/nginx-unprivileged
+  tag: "1.27-alpine"
+  pullPolicy: IfNotPresent
+
+message: "Hello from the k8s lab"
+
+ingress:
+  enabled: true
+  path: /hello
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 32Mi
+  limits:
+    memory: 64Mi
+
+# CPU-based scaling. Needs resources.requests.cpu, because the target is a
+# percentage of the request.
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 50
+
+# Keeps at least this many pods running during voluntary disruption, such as
+# kubectl drain. It does not protect against a node failing.
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Allows traffic to the pods only from the Traefik ingress controller.
+networkPolicy:
+  enabled: true
+  ingressNamespace: kube-system
+  ingressPodLabels:
+    app.kubernetes.io/name: traefik

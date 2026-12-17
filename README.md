@@ -103,6 +103,7 @@ The EKS nodes are different. The control plane reaches them through the EKS netw
 | `infra/eks-addons.tf` | EKS add-ons managed in code: VPC CNI with network policy enforcement on, and Metrics Server |
 | `infra/eks-nodes.tf` | Managed node group: 2 × `t3.small` On-Demand nodes across both subnets, Amazon Linux 2023 |
 | `infra/.terraform.lock.hcl` | Locks the exact provider build so every run uses the same one |
+| `charts/hello/` | Helm chart for a small nginx web page: Deployment, Service, ConfigMap, HPA, PodDisruptionBudget, NetworkPolicy and Ingress. It started in my local k3d lab. |
 | `ansible/ansible.cfg` | Makes the dynamic inventory the default, so `-i` is not needed |
 | `ansible/inventory.aws_ec2.yml` | Dynamic inventory: finds the running server by its Name tag |
 | `ansible/group_vars/servers.yml` | How to connect: SSM, region, transfer bucket, profile, Python path |
@@ -174,10 +175,10 @@ kubectl --kubeconfig ~/.kube/learning-eks get pods -A -o wide
 
 Expect 2 nodes in `Ready`, one in each zone, and 6 pods in `Running`: `aws-node` and `kube-proxy` on each node, and 2 CoreDNS pods.
 
-Deploy the Helm chart from my local Kubernetes lab. Its image, `nginxinc/nginx-unprivileged`, comes from Docker Hub, which the nodes reach through the internet gateway:
+Deploy the Helm chart in `charts/hello`, run from the repository root. Its image, `nginxinc/nginx-unprivileged`, comes from Docker Hub, which the nodes reach through the internet gateway:
 
 ```bash
-helm --kubeconfig ~/.kube/learning-eks install hello ~/k8s-lab/charts/hello \
+helm --kubeconfig ~/.kube/learning-eks install hello charts/hello \
   --namespace hello --create-namespace --wait
 kubectl --kubeconfig ~/.kube/learning-eks -n hello get deploy,pods,svc,hpa,ingress,networkpolicy,pdb -o wide
 ```
