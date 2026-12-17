@@ -20,4 +20,5 @@ jobs:
           aws-region: eu-north-1
 
       - name: Show which role is signed in
-        run: aws sts get-caller-identity --query Arn --output text | cut -d: -f6
+        run: |
+          aws sts get-caller-identity --query Arn --output text | cut -d: -f6
