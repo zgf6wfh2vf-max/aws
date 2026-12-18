@@ -304,10 +304,11 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 | ECR pull-only for nodes | Nodes can download images but cannot push or delete them. |
 | EKS API authentication mode | Access is granted with access entries through the EKS API, not the older `aws-auth` ConfigMap, which can lock everyone out if mistyped. |
 | Account ID kept out of the repository | It appears only in local files and command output. |
-| GitHub Actions signs in with OIDC | No access key is stored in GitHub. The trust policy requires the audience `sts.amazonaws.com` and an exact `sub` for `main` in this repository. Without the `sub` check, any GitHub repository could assume the role. |
+| GitHub Actions signs in with OIDC | No access key is stored in GitHub. The trust policy requires the audience `sts.amazonaws.com` and an exact `sub` for `main` in this repository. Without the `sub` check, any GitHub repository could assume the role. Tested both ways: a run on `main` signed in, and the same workflow run on a branch called `oidc-control-test` failed with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. The branch appears only in `sub`, so the `sub` check caused the refusal. |
 | `sub` uses numeric IDs | GitHub documents that repositories created after 15 July 2026 use `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/main`. IDs never change, so a renamed or reused account name cannot match. |
 | CI role has no permissions yet | The test only calls `sts get-caller-identity`, which needs none. Permissions get added when the workflow needs them. |
-| Workflow action locked to a commit | `aws-actions/configure-aws-credentials` is referenced by commit hash, the one in GitHub's guide. A tag can be moved to new code. A commit hash cannot. |
+| Workflow action locked to a commit | `aws-actions/configure-aws-credentials` is referenced by the commit hash of `v6.3.3`, with the version in a comment. A tag can be moved to new code. A commit hash cannot. To find a release's commit, run `git ls-remote --tags` on the action's repository. If a tag also has a line ending in `^{}`, it is annotated, and the `^{}` line holds the commit. |
+| Public repository checked | After making the repository public, I searched the whole history: the account ID appears in 0 lines of any commit, and no state or plan file was ever committed. The workflow runs only on `push` to `main` and from the **Run workflow** button, which both need write access. GitHub does not pass secrets to workflows started from forks. |
 | Downloads verified | The AWS CLI and Session Manager plugin were checked with GPG against the fingerprint AWS publishes. |
 
 ## Decisions
@@ -347,6 +348,7 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 | Finding | Evidence before | Fix | Evidence after |
 |---|---|---|---|
 | NetworkPolicy accepted but not enforced on a new cluster. The `aws-node` pods ran 2 containers, one of them the policy agent, so the agent being present did not mean enforcement was on. | A pod the policy does not allow fetched the page through the Service. | VPC CNI add-on with `"enableNetworkPolicy": "true"` | The same pod got `download timed out`. A control pod the policy allows got the page, so the network works and the policy is the cause. |
+| GitHub warned that the locked `configure-aws-credentials` commit targets Node.js 20 and was being forced onto Node.js 24. | The warning in the run's annotations | Moved to the commit of `v6.3.3`, after checking the tag was lightweight | The run went green with no warning, using the same inputs. |
 | HPA showed `cpu: <unknown>/50%` and could not scale. EKS does not install Metrics Server by default (AWS documentation). | `kubectl get hpa` | Metrics Server add-on | `kubectl top nodes` works and the HPA shows `cpu: 2%/50%`. The percentage is of each pod's CPU request, not of the node. |
 
 ## Known limitations
@@ -357,8 +359,6 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 - The `amazon.aws` inventory plugin prints a deprecation warning about the `tags` host variable. It comes from the plugin, not from my files.
 - The chart's Ingress gets no address, because the cluster has no ingress controller. An AWS load balancer is charged by the hour. `kubectl port-forward` is the free alternative, not yet tested on this cluster.
 - The chart is installed by hand with `helm install`, not from code.
-- The locked `configure-aws-credentials` commit targets Node.js 20. GitHub warns that it now forces it onto Node.js 24. It works, but it needs updating to a newer release's commit.
-- The OIDC role has only been tested from `main`. I have not yet run the control test: a push from another branch, which the trust policy should refuse.
 - Both CoreDNS pods can land on the same node. After a `rollout restart` both moved to the `eu-north-1b` node. The add-on spreads its pods by preference, not by requirement. Fixing this means managing CoreDNS as an `aws_eks_addon` with its own configuration.
 - The nodes are in public subnets and get public addresses. I have not yet reviewed the security group rules that EKS applies to them.
 
@@ -369,7 +369,7 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 | 1 | Account, guardrails, budget alerts, state bucket | Done |
 | 2 | VPC, server, Session Manager, Ansible | Done |
 | 3 | EKS cluster, node group, Helm chart | Cluster, nodes and add-ons done. Network policy enforced and HPA working, both tested. Helm chart deployed by hand. |
-| 4 | GitHub Actions with OIDC, no stored keys | Sign-in works from `main`. Next: control test from another branch, then plan in CI. |
+| 4 | GitHub Actions with OIDC, no stored keys | Sign-in works from `main` and is refused from other branches, both tested. Next: `tofu plan` in CI. |
 | 5 | CloudWatch monitoring, timed destroy and rebuild | Not started |
 | 6 | Write-up | Not started |
 
