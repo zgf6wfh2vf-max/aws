@@ -107,7 +107,7 @@ The EKS nodes are different. The control plane reaches them through the EKS netw
 | `infra/.terraform.lock.hcl` | Locks the exact provider build so every run uses the same one |
 | `charts/hello/` | Helm chart for a small nginx web page: Deployment, Service, ConfigMap, HPA, PodDisruptionBudget, NetworkPolicy and Ingress. It started in my local k3d lab. |
 | `ci/versions.tf` | Same providers and state bucket as `infra`, with its own state key, `ci/terraform.tfstate` |
-| `ci/github-oidc.tf` | IAM OIDC provider for GitHub, and the `learning-github-actions` role that only `main` in this repository can assume |
+| `ci/github-oidc.tf` | IAM OIDC provider for GitHub, the `learning-github-actions` role that only `main` in this repository can assume, and its read-only and state-lock permissions |
 | `ci/.terraform.lock.hcl` | Provider lock for `ci` |
 | `.github/workflows/aws-signin.yml` | Test workflow: signs in to AWS with OIDC and prints the assumed role |
 | `ansible/ansible.cfg` | Makes the dynamic inventory the default, so `-i` is not needed |
@@ -306,7 +306,8 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 | Account ID kept out of the repository | It appears only in local files and command output. |
 | GitHub Actions signs in with OIDC | No access key is stored in GitHub. The trust policy requires the audience `sts.amazonaws.com` and an exact `sub` for `main` in this repository. Without the `sub` check, any GitHub repository could assume the role. Tested both ways: a run on `main` signed in, and the same workflow run on a branch called `oidc-control-test` failed with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. The branch appears only in `sub`, so the `sub` check caused the refusal. |
 | `sub` uses numeric IDs | GitHub documents that repositories created after 15 July 2026 use `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/main`. IDs never change, so a renamed or reused account name cannot match. |
-| CI role has no permissions yet | The test only calls `sts get-caller-identity`, which needs none. Permissions get added when the workflow needs them. |
+| CI role can read, not change | AWS managed `ReadOnlyAccess`, so `tofu plan` can refresh every resource and read the state. An inline policy, `tofu-state-lock`, allows `s3:PutObject` and `s3:DeleteObject` on one key only: `infra/terraform.tfstate.tflock`. CI can take the plan lock but cannot overwrite the state file. |
+| Plan output kept out of public logs | The repository is public, so anyone can read the Actions logs. A plan of a built environment shows ARNs containing the account ID, plus addresses and resource IDs. The CI plan will print only its summary line. |
 | Workflow action locked to a commit | `aws-actions/configure-aws-credentials` is referenced by the commit hash of `v6.3.3`, with the version in a comment. A tag can be moved to new code. A commit hash cannot. To find a release's commit, run `git ls-remote --tags` on the action's repository. If a tag also has a line ending in `^{}`, it is annotated, and the `^{}` line holds the commit. |
 | Public repository checked | After making the repository public, I searched the whole history: the account ID appears in 0 lines of any commit, and no state or plan file was ever committed. The workflow runs only on `push` to `main` and from the **Run workflow** button, which both need write access. GitHub does not pass secrets to workflows started from forks. |
 | Downloads verified | The AWS CLI and Session Manager plugin were checked with GPG against the fingerprint AWS publishes. |
@@ -359,6 +360,7 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 - The `amazon.aws` inventory plugin prints a deprecation warning about the `tags` host variable. It comes from the plugin, not from my files.
 - The chart's Ingress gets no address, because the cluster has no ingress controller. An AWS load balancer is charged by the hour. `kubectl port-forward` is the free alternative, not yet tested on this cluster.
 - The chart is installed by hand with `helm install`, not from code.
+- The CI role's `ReadOnlyAccess` can read any S3 object in the account, including state files, which can hold resource details. It was chosen for simplicity. Narrowing it to the Describe and Get calls the code needs, plus the state key, is planned.
 - Both CoreDNS pods can land on the same node. After a `rollout restart` both moved to the `eu-north-1b` node. The add-on spreads its pods by preference, not by requirement. Fixing this means managing CoreDNS as an `aws_eks_addon` with its own configuration.
 - The nodes are in public subnets and get public addresses. I have not yet reviewed the security group rules that EKS applies to them.
 
@@ -369,7 +371,7 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 | 1 | Account, guardrails, budget alerts, state bucket | Done |
 | 2 | VPC, server, Session Manager, Ansible | Done |
 | 3 | EKS cluster, node group, Helm chart | Cluster, nodes and add-ons done. Network policy enforced and HPA working, both tested. Helm chart deployed by hand. |
-| 4 | GitHub Actions with OIDC, no stored keys | Sign-in works from `main` and is refused from other branches, both tested. Next: `tofu plan` in CI. |
+| 4 | GitHub Actions with OIDC, no stored keys | Sign-in works from `main` and is refused from other branches, both tested. CI role has read-only and state-lock permissions. Next: the plan workflow. |
 | 5 | CloudWatch monitoring, timed destroy and rebuild | Not started |
 | 6 | Write-up | Not started |
 
