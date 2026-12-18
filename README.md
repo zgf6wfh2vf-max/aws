@@ -109,7 +109,8 @@ The EKS nodes are different. The control plane reaches them through the EKS netw
 | `ci/versions.tf` | Same providers and state bucket as `infra`, with its own state key, `ci/terraform.tfstate` |
 | `ci/github-oidc.tf` | IAM OIDC provider for GitHub, the `learning-github-actions` role that only `main` in this repository can assume, and its read-only and state-lock permissions |
 | `ci/.terraform.lock.hcl` | Provider lock for `ci` |
-| `.github/workflows/aws-signin.yml` | Test workflow: signs in to AWS with OIDC and prints the assumed role |
+| `.github/workflows/aws-signin.yml` | Manual test workflow: signs in to AWS with OIDC and prints the assumed role |
+| `.github/workflows/tofu-plan.yml` | Runs `tofu plan` for `infra` on every push to `main`, and prints only the summary line |
 | `ansible/ansible.cfg` | Makes the dynamic inventory the default, so `-i` is not needed |
 | `ansible/inventory.aws_ec2.yml` | Dynamic inventory: finds the running server by its Name tag |
 | `ansible/group_vars/servers.yml` | How to connect: SSM, region, transfer bucket, profile, Python path |
@@ -220,7 +221,7 @@ kubectl --kubeconfig ~/.kube/learning-eks -n hello get hpa
 
 ### GitHub Actions sign-in
 
-The workflow in `.github/workflows/aws-signin.yml` runs on every push to `main`, and from the **Run workflow** button. It needs the role ARN in a repository secret named `AWS_ROLE_ARN`. The ARN contains the account ID, which is why it is a secret and not written in the file. Get it with:
+The workflow in `.github/workflows/aws-signin.yml` runs only from the **Run workflow** button. It tests sign-in on its own. The plan workflow signs in the same way on every push. It needs the role ARN in a repository secret named `AWS_ROLE_ARN`. The ARN contains the account ID, which is why it is a secret and not written in the file. Get it with:
 
 ```bash
 aws iam get-role --role-name learning-github-actions --query Role.Arn --output text
@@ -241,6 +242,22 @@ sequenceDiagram
 ```
 
 No access key exists at any point. The credentials expire on their own.
+
+### CI plan
+
+`.github/workflows/tofu-plan.yml` runs on every push to `main`, and from the **Run workflow** button. The steps:
+
+| Step | Detail |
+|---|---|
+| Check out | `actions/checkout` `v7.0.1`, locked to its commit |
+| Sign in | `aws-actions/configure-aws-credentials` `v6.3.3`, locked to its commit |
+| Install OpenTofu | `opentofu/setup-opentofu` `v2.0.2`, locked to its commit. Version 1.13.2, the same as on my laptop. The action checks the download against the release's SHA-256 sums. The wrapper is off, so plan output is not captured as step outputs. |
+| `tofu init` | Installs the provider version in `infra/.terraform.lock.hcl` and connects to the S3 state |
+| `tofu plan` | Writes all output to a file on the runner. Prints only the `Plan:` or `No changes` line. On failure, prints only lines that start with `Error`. |
+
+With `infra` destroyed, the expected line is `Plan: 26 to add, 0 to change, 0 to destroy.` Any other result while nothing is built means something changed outside the code.
+
+Each step's inputs were read from the action's own `action.yml` at the locked commit before use.
 
 Destroy, then check that nothing billable is left:
 
@@ -360,6 +377,8 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 - The `amazon.aws` inventory plugin prints a deprecation warning about the `tags` host variable. It comes from the plugin, not from my files.
 - The chart's Ingress gets no address, because the cluster has no ingress controller. An AWS load balancer is charged by the hour. `kubectl port-forward` is the free alternative, not yet tested on this cluster.
 - The chart is installed by hand with `helm install`, not from code.
+- The sign-in action prints the role's unique ID (`AROA...`) in the public log. It is not the account ID. My roles' unique IDs all share the same prefix, so part of it appears to be tied to the account. Whether the account ID can be decoded from it is unverified. AWS does not treat account IDs as secret.
+- An `Error` line from a failed CI plan could include an ARN with the account ID.
 - The CI role's `ReadOnlyAccess` can read any S3 object in the account, including state files, which can hold resource details. It was chosen for simplicity. Narrowing it to the Describe and Get calls the code needs, plus the state key, is planned.
 - Both CoreDNS pods can land on the same node. After a `rollout restart` both moved to the `eu-north-1b` node. The add-on spreads its pods by preference, not by requirement. Fixing this means managing CoreDNS as an `aws_eks_addon` with its own configuration.
 - The nodes are in public subnets and get public addresses. I have not yet reviewed the security group rules that EKS applies to them.
@@ -371,7 +390,7 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 | 1 | Account, guardrails, budget alerts, state bucket | Done |
 | 2 | VPC, server, Session Manager, Ansible | Done |
 | 3 | EKS cluster, node group, Helm chart | Cluster, nodes and add-ons done. Network policy enforced and HPA working, both tested. Helm chart deployed by hand. |
-| 4 | GitHub Actions with OIDC, no stored keys | Sign-in works from `main` and is refused from other branches, both tested. CI role has read-only and state-lock permissions. Next: the plan workflow. |
+| 4 | GitHub Actions with OIDC, no stored keys | Sign-in works from `main` and is refused from other branches, both tested. `tofu plan` runs in CI on every push, with summary-only output. Next: plan on pull requests, then a CI apply decision. |
 | 5 | CloudWatch monitoring, timed destroy and rebuild | Not started |
 | 6 | Write-up | Not started |
 
