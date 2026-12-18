@@ -107,10 +107,10 @@ The EKS nodes are different. The control plane reaches them through the EKS netw
 | `infra/.terraform.lock.hcl` | Locks the exact provider build so every run uses the same one |
 | `charts/hello/` | Helm chart for a small nginx web page: Deployment, Service, ConfigMap, HPA, PodDisruptionBudget, NetworkPolicy and Ingress. It started in my local k3d lab. |
 | `ci/versions.tf` | Same providers and state bucket as `infra`, with its own state key, `ci/terraform.tfstate` |
-| `ci/github-oidc.tf` | IAM OIDC provider for GitHub, the `learning-github-actions` role that only `main` in this repository can assume, and its read-only and state-lock permissions |
+| `ci/github-oidc.tf` | IAM OIDC provider for GitHub, the `learning-github-actions` role that only `main` and pull requests in this repository can assume, and its read-only and state-lock permissions |
 | `ci/.terraform.lock.hcl` | Provider lock for `ci` |
 | `.github/workflows/aws-signin.yml` | Manual test workflow: signs in to AWS with OIDC and prints the assumed role |
-| `.github/workflows/tofu-plan.yml` | Runs `tofu plan` for `infra` on every push to `main`, and prints only the summary line |
+| `.github/workflows/tofu-plan.yml` | Runs `tofu plan` for `infra` on every push to `main` and every pull request into `main`, and prints only the summary line |
 | `ansible/ansible.cfg` | Makes the dynamic inventory the default, so `-i` is not needed |
 | `ansible/inventory.aws_ec2.yml` | Dynamic inventory: finds the running server by its Name tag |
 | `ansible/group_vars/servers.yml` | How to connect: SSM, region, transfer bucket, profile, Python path |
@@ -235,7 +235,7 @@ sequenceDiagram
     participant G as GitHub token service
     participant S as AWS STS
     W->>G: Request an ID token
-    G-->>W: Signed token naming the repository and branch
+    G-->>W: Signed token naming the repository, and the branch or pull request
     W->>S: AssumeRoleWithWebIdentity with the token and role ARN
     S->>S: Check the signature, audience and sub against the role's trust policy
     S-->>W: Temporary credentials, about 1 hour
@@ -245,7 +245,7 @@ No access key exists at any point. The credentials expire on their own.
 
 ### CI plan
 
-`.github/workflows/tofu-plan.yml` runs on every push to `main`, and from the **Run workflow** button. The steps:
+`.github/workflows/tofu-plan.yml` runs on every push to `main`, on every pull request into `main`, and from the **Run workflow** button. The steps:
 
 | Step | Detail |
 |---|---|
@@ -258,6 +258,18 @@ No access key exists at any point. The credentials expire on their own.
 With `infra` destroyed, the expected line is `Plan: 26 to add, 0 to change, 0 to destroy.` Any other result while nothing is built means something changed outside the code.
 
 Each step's inputs were read from the action's own `action.yml` at the locked commit before use.
+
+On a pull request, the plan shows what `main` would look like after the merge. GitHub creates a trial merge of the branch into `main`, and the workflow checks that out, not the branch alone. The result appears as a check on the pull request, before anything is merged.
+
+Tested with pull request #1:
+
+| Step | Runs observed | Trigger |
+|---|---|---|
+| Push the branch `plan-on-pr` | 0 | `push` covers only `main` |
+| Open the pull request into `main` | 1, green, `Plan: 26 to add` | `pull_request` |
+| Merge | 1, green, `Plan: 26 to add` | `push` to `main`, from the merge commit |
+
+A pull request run cannot match the `main` value of `sub`, so the green run also confirms the pull request value.
 
 Destroy, then check that nothing billable is left:
 
@@ -321,12 +333,13 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 | ECR pull-only for nodes | Nodes can download images but cannot push or delete them. |
 | EKS API authentication mode | Access is granted with access entries through the EKS API, not the older `aws-auth` ConfigMap, which can lock everyone out if mistyped. |
 | Account ID kept out of the repository | It appears only in local files and command output. |
-| GitHub Actions signs in with OIDC | No access key is stored in GitHub. The trust policy requires the audience `sts.amazonaws.com` and an exact `sub` for `main` in this repository. Without the `sub` check, any GitHub repository could assume the role. Tested both ways: a run on `main` signed in, and the same workflow run on a branch called `oidc-control-test` failed with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. The branch appears only in `sub`, so the `sub` check caused the refusal. |
-| `sub` uses numeric IDs | GitHub documents that repositories created after 15 July 2026 use `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/main`. IDs never change, so a renamed or reused account name cannot match. |
+| GitHub Actions signs in with OIDC | No access key is stored in GitHub. The trust policy requires the audience `sts.amazonaws.com` and one of two exact `sub` values for this repository: `main`, or a pull request. Without the `sub` check, any GitHub repository could assume the role. Tested both ways: a run on `main` signed in, and the same workflow run on a branch called `oidc-control-test` failed with `Not authorized to perform sts:AssumeRoleWithWebIdentity`. The branch appears only in `sub`, so the `sub` check caused the refusal. |
+| `sub` uses numeric IDs | GitHub documents that repositories created after 15 July 2026 use `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/main`. IDs never change, so a renamed or reused account name cannot match. The pull request value ends in `:pull_request` instead of the branch. |
+| Pull requests from forks | The pull request `sub` names the target repository, not where the pull request came from. A pull request from a fork carries the same value as one from my own branch, so the trust policy cannot tell them apart. GitHub keeps forks out: it passes no secrets to runs from forks, so they have no role ARN, and their `GITHUB_TOKEN` is read-only. `id-token: write` is one of that token's permissions, so I infer that they cannot request an OIDC token. GitHub's documentation does not state this directly. The workflow uses `pull_request`, never `pull_request_target`, which runs with the repository's secrets. The fork case is not tested. |
 | CI role can read, not change | AWS managed `ReadOnlyAccess`, so `tofu plan` can refresh every resource and read the state. An inline policy, `tofu-state-lock`, allows `s3:PutObject` and `s3:DeleteObject` on one key only: `infra/terraform.tfstate.tflock`. CI can take the plan lock but cannot overwrite the state file. |
 | Plan output kept out of public logs | The repository is public, so anyone can read the Actions logs. A plan of a built environment shows ARNs containing the account ID, plus addresses and resource IDs. The CI plan will print only its summary line. |
 | Workflow action locked to a commit | `aws-actions/configure-aws-credentials` is referenced by the commit hash of `v6.3.3`, with the version in a comment. A tag can be moved to new code. A commit hash cannot. To find a release's commit, run `git ls-remote --tags` on the action's repository. If a tag also has a line ending in `^{}`, it is annotated, and the `^{}` line holds the commit. |
-| Public repository checked | After making the repository public, I searched the whole history: the account ID appears in 0 lines of any commit, and no state or plan file was ever committed. The workflow runs only on `push` to `main` and from the **Run workflow** button, which both need write access. GitHub does not pass secrets to workflows started from forks. |
+| Public repository checked | After making the repository public, I searched the whole history: the account ID appears in 0 lines of any commit, and no state or plan file was ever committed. The workflows run on `push` to `main`, on pull requests into `main`, and from the **Run workflow** button. Pushing and the button need write access. Pull requests from forks are covered in the row above. |
 | Downloads verified | The AWS CLI and Session Manager plugin were checked with GPG against the fingerprint AWS publishes. |
 
 ## Decisions
@@ -390,7 +403,7 @@ Between 27 November and 14 December 2026 the balance fell from $139.995384 to $1
 | 1 | Account, guardrails, budget alerts, state bucket | Done |
 | 2 | VPC, server, Session Manager, Ansible | Done |
 | 3 | EKS cluster, node group, Helm chart | Cluster, nodes and add-ons done. Network policy enforced and HPA working, both tested. Helm chart deployed by hand. |
-| 4 | GitHub Actions with OIDC, no stored keys | Sign-in works from `main` and is refused from other branches, both tested. `tofu plan` runs in CI on every push, with summary-only output. Next: plan on pull requests, then a CI apply decision. |
+| 4 | GitHub Actions with OIDC, no stored keys | Sign-in works from `main` and is refused from other branches, both tested. `tofu plan` runs in CI on every push to `main` and every pull request into `main`, with summary-only output. Next: a CI apply decision. |
 | 5 | CloudWatch monitoring, timed destroy and rebuild | Not started |
 | 6 | Write-up | Not started |
 
