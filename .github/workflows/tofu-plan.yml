@@ -1,0 +1,45 @@
+name: OpenTofu plan
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Sign in to AWS with OIDC
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: eu-north-1
+
+      - name: Install OpenTofu
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: 1.13.2
+          tofu_wrapper: false
+
+      - name: Init
+        run: tofu init -input=false -no-color
+
+      - name: Plan, summary only
+        run: |
+          if tofu plan -input=false -no-color -lock-timeout=60s > plan.txt 2>&1; then
+            grep -E '^(Plan:|No changes)' plan.txt
+          else
+            echo "Plan failed. Error lines only:"
+            grep -E '^Error' plan.txt
+            exit 1
+          fi
