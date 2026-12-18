@@ -1,13 +1,19 @@
+# Dynamic inventory: asks AWS for running instances each time Ansible runs,
+# so no IP addresses or instance IDs are written down.
 plugin: amazon.aws.aws_ec2
+# AWS CLI profile on the laptop.
 profile: tools
 regions:
   - eu-north-1
+# Only the running learning server.
 filters:
   tag:Name: learning-server
   instance-state-name: running
 hostnames:
   - tag:Name
+# Every host found goes into the "servers" group used by site.yml.
 groups:
   servers: true
+# Session Manager connects by instance ID, not by IP address.
 compose:
   ansible_aws_ssm_instance_id: instance_id

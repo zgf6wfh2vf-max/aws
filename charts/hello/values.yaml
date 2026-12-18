@@ -1,18 +1,24 @@
+# Default settings for the chart. Override them with --set or -f at install.
+
 # Used only when autoscaling is off. With autoscaling on, the
 # HorizontalPodAutoscaler sets the number of pods.
 replicaCount: 2
 
+# An nginx build that runs as a non-root user.
 image:
   repository: nginxinc/nginx-unprivileged
   tag: "1.27-alpine"
   pullPolicy: IfNotPresent
 
+# The text the page shows. It goes into the ConfigMap.
 message: "Hello from the k8s lab"
 
 ingress:
   enabled: true
   path: /hello
 
+# The request is what the scheduler reserves on a node. The memory limit is
+# the most the container may use before it is stopped.
 resources:
   requests:
     cpu: 50m

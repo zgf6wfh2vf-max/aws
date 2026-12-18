@@ -1,4 +1,6 @@
 {{- if .Values.ingress.enabled }}
+# Routes HTTP requests for the path to the Service. It needs an ingress
+# controller to do anything; EKS in this project has none.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

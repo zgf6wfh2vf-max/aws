@@ -1,4 +1,7 @@
 {{- if .Values.autoscaling.enabled }}
+# Changes the number of pods between min and max to keep average CPU near the
+# target. The target is a percentage of the CPU request in values.yaml.
+# Needs metrics-server.
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:

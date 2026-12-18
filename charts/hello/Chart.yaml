@@ -1,3 +1,5 @@
+# Helm chart metadata. version is the chart's own version; appVersion is the
+# version of the application it deploys.
 apiVersion: v2
 name: hello
 description: A small web service used to practise Helm and Kubernetes.

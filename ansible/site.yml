@@ -1,5 +1,8 @@
+# The playbook: the configuration the server should have. Running it again
+# changes nothing if the server already matches.
 - name: Configure the learning server
   hosts: servers
+  # Run the tasks as root, because installing packages needs it.
   become: true
 
   tasks:

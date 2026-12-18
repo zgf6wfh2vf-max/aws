@@ -1,8 +1,12 @@
+# Manual test that GitHub Actions can sign in to AWS with OIDC.
+# Run it from the Actions tab.
 name: AWS sign-in test
 
 on:
   workflow_dispatch:
 
+# id-token: write lets the job request an OIDC token from GitHub.
+# contents: read is the least access to the repository.
 permissions:
   id-token: write
   contents: read
@@ -12,11 +16,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Sign in to AWS with OIDC
+        # Exchanges the GitHub token for temporary AWS credentials.
+        # Locked to a commit, not a tag, because a tag can be moved.
+        # The role ARN is a secret because it contains the account ID and
+        # the logs of this repository are public.
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: eu-north-1
 
       - name: Show which role is signed in
+        # Prints only the part of the ARN after the account ID.
         run: |
           aws sts get-caller-identity --query Arn --output text | cut -d: -f6

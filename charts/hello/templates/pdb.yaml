@@ -1,4 +1,6 @@
 {{- if .Values.podDisruptionBudget.enabled }}
+# Stops voluntary actions, such as kubectl drain, from taking the number of
+# running pods below minAvailable.
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

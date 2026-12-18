@@ -1,3 +1,5 @@
+# Runs tofu plan for the infra stack on every push to main, and on demand.
+# It only plans. The CI role is read-only and cannot apply.
 name: OpenTofu plan
 
 on:
@@ -5,6 +7,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# id-token: write lets the job request an OIDC token from GitHub.
 permissions:
   id-token: write
   contents: read
@@ -16,15 +19,20 @@ jobs:
       run:
         working-directory: infra
     steps:
+      # Every action is locked to a commit, not a tag, because a tag can be
+      # moved. The comment after each one says which release it is.
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The role ARN is a secret because it contains the account ID.
       - name: Sign in to AWS with OIDC
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: eu-north-1
 
+      # The runner starts empty each time, so OpenTofu is installed on every
+      # run. The wrapper is off so the output is plain tofu output.
       - name: Install OpenTofu
         uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
@@ -34,6 +42,10 @@ jobs:
       - name: Init
         run: tofu init -input=false -no-color
 
+      # The full plan names resources and can contain account details, and
+      # the logs are public. Only the summary line is printed. If the plan
+      # fails, only the error lines are printed.
+      # The lock timeout waits for a run that already holds the lock.
       - name: Plan, summary only
         run: |
           if tofu plan -input=false -no-color -lock-timeout=60s > plan.txt 2>&1; then
