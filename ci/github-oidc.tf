@@ -27,3 +27,24 @@ resource "aws_iam_role" "github_actions" {
     ]
   })
 }
+
+resource "aws_iam_role_policy_attachment" "github_actions_readonly" {
+  role       = aws_iam_role.github_actions.name
+  policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+}
+
+resource "aws_iam_role_policy" "github_actions_state_lock" {
+  name = "tofu-state-lock"
+  role = aws_iam_role.github_actions.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["s3:PutObject", "s3:DeleteObject"]
+        Resource = "arn:aws:s3:::richspokes-tofu-state-k7q2/infra/terraform.tfstate.tflock"
+      }
+    ]
+  })
+}
