@@ -1,9 +1,14 @@
-# Runs tofu plan for the infra stack on every push to main, and on demand.
+# Runs tofu plan for the infra stack on every push to main, on every pull
+# request into main, and on demand.
 # It only plans. The CI role is read-only and cannot apply.
 name: OpenTofu plan
 
 on:
   push:
+    branches: [main]
+  # pull_request, never pull_request_target. Runs from a fork get no secrets
+  # and a read-only token, so they cannot sign in to AWS.
+  pull_request:
     branches: [main]
   workflow_dispatch:
 
